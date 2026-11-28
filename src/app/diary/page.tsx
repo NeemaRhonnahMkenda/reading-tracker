@@ -26,6 +26,7 @@ import {
   fetchSessionsInRange,
   formatMinutes,
   localDateString,
+  resolveSessionCovers,
   sortBooksForPicker,
   todayMinutes,
 } from "../../lib/reading";
@@ -228,9 +229,35 @@ export default function DiaryPage() {
     setLogBookId(null);
   }
 
-  async function handleSaved(saved: ReadingSession, bookChange: BookStatusChange | null) {
+  // A just-saved session comes back with the book's raw cover fields: no signed
+  // link for your own cover photo yet. The book list already has the cover to
+  // show for every book, so use that (and sign it fresh if the book isn't listed).
+  async function withDisplayCover(saved: ReadingSession): Promise<ReadingSession> {
+    const option = books.find((b) => b.id === saved.book_id);
+    if (option) {
+      return {
+        ...saved,
+        book: {
+          id: option.id,
+          title: saved.book?.title ?? option.title,
+          author: saved.book?.author ?? option.author,
+          cover_url: option.cover_url,
+          custom_cover_path: option.custom_cover_path,
+        },
+      };
+    }
+    try {
+      const [resolved] = await resolveSessionCovers([saved]);
+      return resolved ?? saved;
+    } catch {
+      return saved;
+    }
+  }
+
+  async function handleSaved(rawSaved: ReadingSession, bookChange: BookStatusChange | null) {
     const wasEdit = !!editing;
     const previous = stats;
+    const saved = await withDisplayCover(rawSaved);
 
     setSessions((current) => {
       const without = current.filter((s) => s.id !== saved.id);
