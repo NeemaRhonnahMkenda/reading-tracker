@@ -57,6 +57,9 @@ export interface Facet {
   binding: string | null;
   pages: number | null;
   created_at: string;
+  // When you finished it, from your review (books often predate joining The Archive)
+  finished_year?: number | null;
+  finished_month?: number | null;
 }
 
 // ============================================================
@@ -73,7 +76,7 @@ export const STATUS_META: Record<BookStatus, { label: string; short: string; dot
   reading: { label: "Currently reading", short: "Reading", dot: "bg-[#7a947c]", pill: "bg-[#eef3ee] text-[#4a5c4b]" },
   want_to_read: { label: "Want to read", short: "Want to read", dot: "bg-[#9a86b9]", pill: "bg-[#f1edf6] text-[#5f4f7a]" },
   finished: { label: "Finished", short: "Finished", dot: "bg-[#0f172a]", pill: "bg-[#0f172a]/[0.07] text-[#0f172a]" },
-  did_not_finish: { label: "Did not finish", short: "DNF", dot: "bg-[#b07a6a]", pill: "bg-[#f6ebe7] text-[#7a3f33]" },
+  did_not_finish: { label: "Did not finish", short: "Didn't finish", dot: "bg-[#b07a6a]", pill: "bg-[#f6ebe7] text-[#7a3f33]" },
 };
 
 export const SORT_OPTIONS: { value: SortKey; label: string }[] = [
@@ -161,16 +164,28 @@ export async function fetchBooksPage(opts: { userId: string; filters: LibraryFil
 }
 
 export async function fetchFacets(userId: string) {
-  const { data, error } = await supabase
-    .from("books")
-    .select("status, author, bought_from, binding, pages, created_at")
-    .eq("user_id", userId);
+  const [booksResult, reviewsResult] = await Promise.all([
+    supabase.from("books").select("id, status, author, bought_from, binding, pages, created_at").eq("user_id", userId),
+    // Finishing dates live on reviews; they tell us how long you've really been reading
+    supabase.from("book_reviews").select("book_id, finished_year, finished_month").eq("user_id", userId),
+  ]);
 
-  if (error) {
-    console.error("Library facets failed:", error.message);
+  if (booksResult.error) {
+    console.error("Library facets failed:", booksResult.error.message);
     return null;
   }
-  return (data ?? []) as Facet[];
+  if (reviewsResult.error) console.error("Finishing dates failed (stats will use dates added):", reviewsResult.error.message);
+
+  const finished = new Map<string, { finished_year: number | null; finished_month: number | null }>();
+  for (const r of (reviewsResult.data ?? []) as { book_id: string; finished_year: number | null; finished_month: number | null }[]) {
+    finished.set(r.book_id, { finished_year: r.finished_year, finished_month: r.finished_month });
+  }
+
+  return ((booksResult.data ?? []) as (Facet & { id: string })[]).map(({ id, ...facet }) => ({
+    ...facet,
+    finished_year: finished.get(id)?.finished_year ?? null,
+    finished_month: finished.get(id)?.finished_month ?? null,
+  })) as Facet[];
 }
 
 // ============================================================
@@ -336,7 +351,12 @@ export interface LibraryStatsData {
   shelfMetres: number; // stacked height
   topAuthor: { name: string; count: number } | null;
   topSource: { name: string; count: number } | null;
-  collectingSince: string | null; // "Mar 2021"
+  // How long you've been reading: the earliest book you finished, or, if no
+  // finishing dates are recorded yet, the first book you added
+  readingSince: { label: string; year: number; basis: "finished" | "added" } | null;
+  collectingSince: string | null; // same label as readingSince, kept for older code
+  finishedThisYear: number;
+  finishedYears: number; // how many different years you've finished books in
   formats: string[];
   sources: string[];
   years: number[];
@@ -368,7 +388,10 @@ export function computeLibraryStats(facets: Facet[]): LibraryStatsData {
   let addedThisMonth = 0;
   let pages = 0;
   let earliest: Date | null = null;
+  let earliestFinished: { year: number; month: number | null } | null = null;
+  let finishedThisYear = 0;
   const years = new Set<number>();
+  const finishedYearSet = new Set<number>();
 
   for (const f of facets) {
     counts[normaliseStatus(f.status)]++;
@@ -383,11 +406,29 @@ export function computeLibraryStats(facets: Facet[]): LibraryStatsData {
       }
       if (!earliest || added < earliest) earliest = added;
     }
+
+    const fy = f.finished_year ?? null;
+    if (fy && fy >= 1900 && fy <= now.getFullYear()) {
+      finishedYearSet.add(fy);
+      if (fy === now.getFullYear()) finishedThisYear++;
+      const fm = f.finished_month && f.finished_month >= 1 && f.finished_month <= 12 ? f.finished_month : null;
+      const e = earliestFinished as { year: number; month: number | null } | null;
+      // Earlier year wins; in the same year, a known month beats "sometime that year"
+      if (!e || fy < e.year || (fy === e.year && fm !== null && (e.month === null || fm < e.month))) {
+        earliestFinished = { year: fy, month: fm };
+      }
+    }
   }
 
   // A page is roughly 0.06 mm; add ~4 mm per book for covers
   const shelfMetres = (pages * 0.06 + facets.length * 4) / 1000;
   const since = earliest as Date | null;
+  const firstRead = earliestFinished as { year: number; month: number | null } | null;
+  const readingSince: LibraryStatsData["readingSince"] = firstRead
+    ? { label: firstRead.month ? `${MONTHS_SHORT[firstRead.month - 1]} ${firstRead.year}` : String(firstRead.year), year: firstRead.year, basis: "finished" }
+    : since
+      ? { label: `${MONTHS_SHORT[since.getMonth()]} ${since.getFullYear()}`, year: since.getFullYear(), basis: "added" }
+      : null;
 
   return {
     total: facets.length,
@@ -398,7 +439,10 @@ export function computeLibraryStats(facets: Facet[]): LibraryStatsData {
     shelfMetres,
     topAuthor: topOf(facets.map((f) => f.author)),
     topSource: topOf(facets.map((f) => f.bought_from)),
-    collectingSince: since ? `${MONTHS_SHORT[since.getMonth()]} ${since.getFullYear()}` : null,
+    readingSince,
+    collectingSince: readingSince?.label ?? null,
+    finishedThisYear,
+    finishedYears: finishedYearSet.size,
     formats: distinct(facets.map((f) => f.binding)),
     sources: distinct(facets.map((f) => f.bought_from)),
     years: Array.from(years).sort((a, b) => b - a),

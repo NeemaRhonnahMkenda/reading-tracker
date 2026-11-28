@@ -26,7 +26,6 @@ export default function LibraryBookItem({
   onOpen: (bookId: string) => void;
 }) {
   const glow = highlighted ? "ring-2 ring-[#7a947c] ring-offset-4 ring-offset-[#fdfaf3] animate-return-glow" : "";
-  const details = [book.binding, book.bought_from, book.pages ? `${book.pages} pages` : null].filter(Boolean) as string[];
 
   // ---------- List row ----------
   if (view === "list") {
@@ -48,14 +47,8 @@ export default function LibraryBookItem({
             {book.author && <p className="text-xs sm:text-sm text-slate-500 truncate">{book.author}</p>}
           </div>
 
-          {/* Details sit under the title on phones, in their own column from tablet up */}
-          <p className="mt-1 md:mt-0 text-xs text-slate-400 truncate">
-            {details.length ? details.join(" · ") : `Added ${formatAdded(book)}`}
-          </p>
-
           <div className="mt-2 md:mt-0 flex items-center gap-2 md:justify-end">
             <StatusPill status={book.status} short />
-            {details.length > 0 && <span className="hidden lg:inline text-xs text-slate-400 whitespace-nowrap">{formatAdded(book)}</span>}
           </div>
         </div>
 
@@ -67,17 +60,22 @@ export default function LibraryBookItem({
   }
 
   // ---------- Grid card ----------
+  // Each card stretches to the height of its row (the tallest card in it), and
+  // the status tag is pinned to the card's bottom. So the tags in a row always
+  // line up, whatever the title length or whether there's an author.
+  const added = formatAdded(book);
   return (
     <Link
       href={`/library/${book.id}`}
       prefetch={false}
       data-book-id={book.id}
       onClick={() => onOpen(book.id)}
-      className={`group block rounded-xl scroll-mt-40 ${focusRing}`}
-      style={{ contentVisibility: "auto", containIntrinsicSize: "340px" }}
+      aria-label={`${book.title}${book.author ? ` by ${book.author}` : ""}`}
+      className={`group flex flex-col h-full rounded-xl scroll-mt-40 ${focusRing}`}
+      style={{ contentVisibility: "auto", containIntrinsicSize: "auto 360px" }}
     >
       <div
-        className={`relative aspect-[2/3] rounded-xl overflow-hidden bg-[#e9e4d9] ring-1 ring-[#0f172a]/10 shadow-[0_10px_25px_rgba(15,23,42,0.12)] group-hover:shadow-[0_18px_40px_rgba(15,23,42,0.18)] group-hover:-translate-y-1 transition-all duration-300 ${glow}`}
+        className={`relative shrink-0 aspect-[2/3] rounded-xl overflow-hidden bg-[#e9e4d9] ring-1 ring-[#0f172a]/10 shadow-[0_10px_25px_rgba(15,23,42,0.12)] group-hover:shadow-[0_18px_40px_rgba(15,23,42,0.18)] group-hover:-translate-y-1 transition-all duration-300 ${glow}`}
       >
         <BookCover src={cover} title={book.title} author={book.author} eager={eager} />
         <span aria-hidden="true" className="absolute inset-y-0 left-0 w-2 bg-gradient-to-r from-black/20 to-transparent" />
@@ -90,12 +88,23 @@ export default function LibraryBookItem({
             <span className="sr-only">Your own cover photo</span>
           </span>
         )}
+        {/* Hover hint on devices with a mouse */}
+        <span
+          aria-hidden="true"
+          className="absolute inset-x-2 bottom-2 hidden [@media(hover:hover)]:flex items-center justify-center h-8 rounded-full bg-[#fdfaf3]/95 text-[#0f172a] text-xs font-semibold shadow-sm opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 group-focus-visible:opacity-100 transition-all duration-200"
+        >
+          Open book
+        </span>
       </div>
 
-      <div className="mt-3 px-0.5">
-        <h3 className="font-classical font-semibold text-[15px] sm:text-base text-[#0f172a] leading-tight line-clamp-2">{book.title}</h3>
-        {book.author && <p className="text-xs sm:text-sm text-slate-500 mt-0.5 line-clamp-1">{book.author}</p>}
-        <div className="mt-2">
+      <div className="mt-3 px-0.5 flex flex-1 flex-col">
+        <h3 className="font-classical font-semibold text-[15px] sm:text-base text-[#0f172a] leading-tight line-clamp-2 group-hover:text-[#2c3d2d] transition-colors">
+          {book.title}
+        </h3>
+        {book.author && <p className="mt-1 text-xs sm:text-sm text-slate-500 leading-snug line-clamp-1">{book.author}</p>}
+
+        {/* mt-auto pushes this to the bottom of the card, level with its neighbours */}
+        <div className="mt-auto pt-3 flex items-center justify-between gap-2 min-h-[2rem]">
           <StatusPill status={book.status} short />
         </div>
       </div>

@@ -27,11 +27,14 @@ export default function LibrarySkeleton({ view, count = 12 }: { view: ShelfView;
   return (
     <div className={LIBRARY_GRID} aria-hidden="true">
       {Array.from({ length: count }).map((_, i) => (
-        <div key={i}>
+        <div key={i} className="flex flex-col">
           <div className={`aspect-[2/3] rounded-xl ${bone}`} />
-          <div className={`mt-3 h-4 w-4/5 rounded-full ${bone}`} />
-          <div className={`mt-2 h-3 w-1/2 rounded-full ${bone}`} />
-          <div className={`mt-2.5 h-6 w-20 rounded-full ${bone}`} />
+          <div className="mt-3 min-h-[2.5rem] space-y-1.5">
+            <div className={`h-3.5 w-4/5 rounded-full ${bone}`} />
+            <div className={`h-3.5 w-3/5 rounded-full ${bone}`} />
+          </div>
+          <div className={`mt-1 h-3 w-1/2 rounded-full ${bone}`} />
+          <div className={`mt-3.5 h-6 w-20 rounded-full ${bone}`} />
         </div>
       ))}
     </div>
