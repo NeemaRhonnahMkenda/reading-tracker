@@ -2,7 +2,7 @@
 
 // src/app/reading/page.tsx
 // Your books by shelf (reading → want to read → finished), in grid or list,
-// plus finished-vs-reviewed and reading stats.
+// plus reading speed, how long books take you, habits and other stats.
 
 import { ReactNode, useCallback, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
@@ -11,18 +11,19 @@ import { useRouter } from "next/navigation";
 import Navbar from "../components/Navbar";
 import Button, { focusRing } from "../components/ui/Button";
 import { supabase } from "../../lib/supabase";
-import { computeStats, loadShelf, type ShelfBook } from "../../lib/shelf";
+import { computeInsights, computeStats, loadShelfData, type SessionLite, type ShelfBook } from "../../lib/shelf";
 
 import ViewToggle, { type ShelfView } from "./_components/ViewToggle";
 import ShelfSection from "./_components/ShelfSection";
 import ShelfBookItem from "./_components/ShelfBookItem";
 import StatStrip from "./_components/StatStrip";
-import ReviewProgress from "./_components/ReviewProgress";
 import FinishedByYear, { type YearFilter } from "./_components/FinishedByYear";
 import RatingBreakdown from "./_components/RatingBreakdown";
 import TopAuthors from "./_components/TopAuthors";
 import ProgressBar from "./_components/ProgressBar";
 import ReadingSkeleton from "./_components/ReadingSkeleton";
+import ReadingInsights from "./_components/ReadingInsights";
+import ReadingDatesSheet from "./_components/ReadingDatesSheet";
 
 // ============================================================
 // Config
@@ -111,6 +112,8 @@ export default function ReadingPage() {
 
   const [userId, setUserId] = useState<string | null>(null);
   const [books, setBooks] = useState<ShelfBook[]>([]);
+  const [sessions, setSessions] = useState<SessionLite[]>([]);
+  const [datesOpen, setDatesOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -144,7 +147,9 @@ export default function ReadingPage() {
       setLoading(true);
       setLoadError("");
       try {
-        setBooks(await loadShelf(uid));
+        const data = await loadShelfData(uid);
+        setBooks(data.books);
+        setSessions(data.sessions);
       } catch (err) {
         console.error("Reading page load failed:", err);
         setLoadError("Your shelves couldn't be loaded. Check your connection and try again.");
@@ -174,6 +179,33 @@ export default function ReadingPage() {
 
   // ---------- Derived ----------
   const stats = useMemo(() => computeStats(books, currentYear), [books, currentYear]);
+  const insights = useMemo(() => computeInsights(books, sessions), [books, sessions]);
+  const finishedBooks = useMemo(() => {
+    // Books still needing dates first, then most recently finished
+    const list = books.filter((b) => b.status === "finished");
+    return list.sort((a, b) => Number(!!(a.savedStartedOn && a.savedFinishedOn)) - Number(!!(b.savedStartedOn && b.savedFinishedOn)) || (b.finishedOn ?? "").localeCompare(a.finishedOn ?? ""));
+  }, [books]);
+
+  // A date saved in the sheet: update the book here so the stats follow at once
+  function datesSaved(bookId: string, startedOn: string | null, finishedOn: string | null) {
+    setBooks((current) =>
+      current.map((b) => {
+        if (b.id !== bookId) return b;
+        const sessionsFor = sessions.filter((s) => s.book_id === bookId).map((s) => s.session_date).sort();
+        const start = startedOn ?? sessionsFor[0] ?? null;
+        const end = finishedOn ?? sessionsFor[sessionsFor.length - 1] ?? null;
+        return {
+          ...b,
+          savedStartedOn: startedOn,
+          savedFinishedOn: finishedOn,
+          startedOn: start,
+          finishedOn: end,
+          startEstimated: !startedOn && !!start,
+          finishEstimated: !finishedOn && !!end,
+        };
+      })
+    );
+  }
 
   const term = query.trim().toLowerCase();
   const matches = useCallback(
@@ -267,6 +299,7 @@ export default function ReadingPage() {
               { href: "#reading", label: "Reading", n: stats.counts.reading },
               { href: "#want", label: "Want to read", n: stats.counts.want_to_read },
               { href: "#finished", label: "Finished", n: stats.counts.finished },
+              { href: "#insights", label: "How you read", n: null },
               { href: "#stats", label: "Stats", n: null },
             ].map((link) => (
               <a
@@ -477,6 +510,27 @@ export default function ReadingPage() {
                 </div>
               )}
 
+              {/* ================= How you read ================= */}
+              <section id="insights" aria-labelledby="insights-title" className="mt-20 sm:mt-24 scroll-mt-28">
+                <div className="mb-6 sm:mb-8 flex flex-wrap items-end justify-between gap-4">
+                  <div>
+                    <p className="tracking-[0.25em] uppercase text-xs text-[#7a947c] font-medium mb-2">Speed, pace &amp; habits</p>
+                    <h2 id="insights-title" className="font-classical text-3xl sm:text-4xl font-semibold">
+                      How you read
+                    </h2>
+                    <p className="mt-2 text-sm text-slate-500 font-light max-w-xl">
+                      Based on what you log in your diary and the days you start and finish your books. The more you log, the more accurate it gets.
+                    </p>
+                  </div>
+                  {finishedBooks.length > 0 && (
+                    <Button variant="outline" onClick={() => setDatesOpen(true)}>
+                      Edit reading dates
+                    </Button>
+                  )}
+                </div>
+                <ReadingInsights insights={insights} onAddDates={() => setDatesOpen(true)} />
+              </section>
+
               {/* ================= Stats ================= */}
               <section id="stats" aria-labelledby="stats-title" className="mt-20 sm:mt-24 scroll-mt-28">
                 <div className="mb-6 sm:mb-8">
@@ -487,21 +541,25 @@ export default function ReadingPage() {
                 </div>
 
                 <div className="grid grid-cols-1 gap-4 sm:gap-5 lg:grid-cols-5">
-                  <div className="min-w-0 lg:col-span-3">
-                    <FinishedByYear data={stats.byYear} selected={yearFilter} onSelect={pickYear} currentYear={currentYear} />
-                  </div>
-                  <div className="min-w-0 lg:col-span-2">
-                    <ReviewProgress
-                      finished={stats.counts.finished}
-                      reviewed={stats.reviewed}
-                      written={stats.writtenReviews}
-                      unreviewed={stats.unreviewed}
+                  {/* Timeline and reviews share one card across the full width */}
+                  <div className="min-w-0 lg:col-span-5 [&>*]:h-full">
+                    <FinishedByYear
+                      data={stats.byYear}
+                      selected={yearFilter}
+                      onSelect={pickYear}
+                      currentYear={currentYear}
+                      reviews={{
+                        finished: stats.counts.finished,
+                        reviewed: stats.reviewed,
+                        written: stats.writtenReviews,
+                        unreviewed: stats.unreviewed,
+                      }}
                     />
                   </div>
-                  <div className="min-w-0 lg:col-span-3">
+                  <div className="min-w-0 lg:col-span-3 [&>*]:h-full">
                     <RatingBreakdown dist={stats.ratingDist} avg={stats.avgRating} />
                   </div>
-                  <div className="min-w-0 lg:col-span-2">
+                  <div className="min-w-0 lg:col-span-2 [&>*]:h-full">
                     <TopAuthors authors={stats.topAuthors} />
                   </div>
                 </div>
@@ -510,6 +568,10 @@ export default function ReadingPage() {
           )}
         </div>
       </div>
+
+      {userId && (
+        <ReadingDatesSheet open={datesOpen} onClose={() => setDatesOpen(false)} userId={userId} books={finishedBooks} onSaved={datesSaved} />
+      )}
     </main>
   );
 }

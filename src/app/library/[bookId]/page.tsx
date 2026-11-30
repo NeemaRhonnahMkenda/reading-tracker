@@ -33,6 +33,8 @@ interface Book {
   cover_url: string | null;
   custom_cover_path: string | null;
   status: string | null;
+  started_on?: string | null; // reading dates (need reading-dates.sql)
+  finished_on?: string | null;
 }
 
 interface Review {
@@ -90,6 +92,8 @@ async function sniffImageType(file: File): Promise<string | null> {
   if (ascii.startsWith("RIFF") && ascii.slice(8, 12) === "WEBP") return "image/webp";
   return null;
 }
+
+const BOOK_SELECT = "id, user_id, title, author, cover_url, custom_cover_path, status";
 
 // ============================================================
 // Status
@@ -171,6 +175,18 @@ function sortByPage(entries: JournalEntry[]) {
 
     return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
   });
+}
+
+// Started 3 Mar, finished 9 Mar -> "Read in 7 days"
+function readingDays(start: string, end: string) {
+  const a = Date.UTC(+start.slice(0, 4), +start.slice(5, 7) - 1, +start.slice(8, 10));
+  const b = Date.UTC(+end.slice(0, 4), +end.slice(5, 7) - 1, +end.slice(8, 10));
+  const days = Math.round((b - a) / 86_400_000) + 1;
+  return days === 1 ? "Read in a day" : `Read in ${days} days`;
+}
+
+function isDnfStatus(status: string | null) {
+  return status === "did_not_finish";
 }
 
 // "12" -> "Chapter 12"; "Prologue" stays "Prologue"
@@ -455,6 +471,11 @@ export default function BookReviewPage() {
   const [editError, setEditError] = useState("");
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
 
+  // Reading dates
+  const [datesAvailable, setDatesAvailable] = useState(true);
+  const [savingDates, setSavingDates] = useState(false);
+  const [datesError, setDatesError] = useState("");
+
   // Story card (social media image)
   const [storyKind, setStoryKind] = useState<CardKind | null>(null);
 
@@ -525,6 +546,21 @@ export default function BookReviewPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bookId]);
 
+  // Reading dates need reading-dates.sql; before it's run, load the book without them
+  async function loadBookRow(id: string, uid: string) {
+    const withDates = await supabase
+      .from("books")
+      .select(`${BOOK_SELECT}, started_on, finished_on`)
+      .eq("id", id)
+      .eq("user_id", uid)
+      .single();
+    if (withDates.error && /started_on|finished_on/.test(withDates.error.message)) {
+      setDatesAvailable(false);
+      return supabase.from("books").select(BOOK_SELECT).eq("id", id).eq("user_id", uid).single();
+    }
+    return withDates;
+  }
+
   async function loadPage() {
     setLoading(true);
     setLoadError("");
@@ -544,12 +580,7 @@ export default function BookReviewPage() {
       setUserId(currentUserId);
 
       const [bookResult, reviewResult, journalResult] = await Promise.all([
-        supabase
-          .from("books")
-          .select("id, user_id, title, author, cover_url, custom_cover_path, status")
-          .eq("id", bookId)
-          .eq("user_id", currentUserId)
-          .single(),
+        loadBookRow(bookId, currentUserId),
         supabase
           .from("book_reviews")
           .select("id, rating, review_text, finished_year, finished_month, created_at, updated_at")
@@ -686,11 +717,25 @@ export default function BookReviewPage() {
   async function updateStatus(next: BookStatus) {
     if (!book || !userId || savingStatus || book.status === next) return;
 
-    const previous = book.status;
-    setBook({ ...book, status: next });
+    const previous = book;
+    // Starting or finishing a book fills in today's date if you haven't set one
+    const day = todayLocal();
+    const dates: Partial<Pick<Book, "started_on" | "finished_on">> = {};
+    if (datesAvailable) {
+      if (next === "reading" && !book.started_on) dates.started_on = day;
+      if ((next === "finished" || next === "did_not_finish") && !book.finished_on) {
+        dates.finished_on = day;
+        if (book.started_on && book.started_on > day) dates.started_on = day;
+      }
+    }
+    setBook({ ...book, status: next, ...dates });
     setSavingStatus(next);
 
-    const { error: statusError } = await supabase.from("books").update({ status: next }).eq("id", book.id).eq("user_id", userId);
+    const { error: statusError } = await supabase
+      .from("books")
+      .update({ status: next, ...dates })
+      .eq("id", book.id)
+      .eq("user_id", userId);
 
     setSavingStatus(null);
 
@@ -699,12 +744,38 @@ export default function BookReviewPage() {
         "Status update failed:",
         statusError.code === "23514" ? "The books_status_check constraint rejected this value. Run book-status.sql." : statusError.message
       );
-      setBook((current) => (current ? { ...current, status: previous } : current));
+      setBook((current) => (current ? { ...current, status: previous.status, started_on: previous.started_on, finished_on: previous.finished_on } : current));
       showToast("error", "The status couldn't be changed. Try again.");
       return;
     }
 
     showToast("success", STATUS_TOAST[next]);
+  }
+
+  async function saveDate(field: "started_on" | "finished_on", value: string) {
+    if (!book || !userId) return;
+    const next = { started_on: book.started_on ?? null, finished_on: book.finished_on ?? null, [field]: value || null };
+    if (next.started_on && next.finished_on && next.finished_on < next.started_on) {
+      setDatesError("The finish date can't be before the start date.");
+      return;
+    }
+    setDatesError("");
+    const previous = { started_on: book.started_on ?? null, finished_on: book.finished_on ?? null };
+    setBook({ ...book, ...next });
+    setSavingDates(true);
+    const { error: dateError } = await supabase.from("books").update(next).eq("id", book.id).eq("user_id", userId);
+    setSavingDates(false);
+    if (dateError) {
+      console.error("Date update failed:", dateError.message);
+      setBook((current) => (current ? { ...current, ...previous } : current));
+      setDatesError(
+        /started_on|finished_on/.test(dateError.message)
+          ? "Reading dates need a database update. Run reading-dates.sql in Supabase."
+          : "That date couldn't be saved. Try again."
+      );
+      return;
+    }
+    showToast("success", field === "started_on" ? (value ? "Start date saved." : "Start date cleared.") : value ? "Finish date saved." : "Finish date cleared.");
   }
 
   function onStatusKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
@@ -902,7 +973,7 @@ export default function BookReviewPage() {
         .update({ custom_cover_path: newPath })
         .eq("id", book.id)
         .eq("user_id", userId)
-        .select("id, user_id, title, author, cover_url, custom_cover_path, status")
+        .select(BOOK_SELECT)
         .single();
 
       if (updateError || !data) {
@@ -917,7 +988,7 @@ export default function BookReviewPage() {
         if (removeError) console.error("Old cover cleanup failed:", removeError.message);
       }
 
-      setBook(data as Book);
+      setBook((current) => (current ? { ...current, ...(data as Book) } : (data as Book)));
       await signCustomCover(newPath);
 
       resetCoverSelection();
@@ -947,7 +1018,7 @@ export default function BookReviewPage() {
         .update({ custom_cover_path: null })
         .eq("id", book.id)
         .eq("user_id", userId)
-        .select("id, user_id, title, author, cover_url, custom_cover_path, status")
+        .select(BOOK_SELECT)
         .single();
 
       if (updateError || !data) {
@@ -959,7 +1030,7 @@ export default function BookReviewPage() {
       const { error: removeError } = await supabase.storage.from(COVER_BUCKET).remove([pathToRemove]);
       if (removeError) console.error("Cover file cleanup failed:", removeError.message);
 
-      setBook(data as Book);
+      setBook((current) => (current ? { ...current, ...(data as Book) } : (data as Book)));
       setCustomCoverUrl(null);
 
       resetCoverSelection();
@@ -1567,6 +1638,49 @@ export default function BookReviewPage() {
                 })}
               </div>
             </div>
+
+            {/* Reading dates: how long this book took */}
+            {datesAvailable && (
+              <div className="mt-4 flex flex-col items-center lg:items-start">
+                <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:items-end sm:gap-3">
+                  <label className="block">
+                    <span className="block text-xs text-slate-400 mb-1">Started</span>
+                    <input
+                      type="date"
+                      value={book.started_on ?? ""}
+                      max={book.finished_on ?? todayLocal()}
+                      disabled={savingDates}
+                      onChange={(e) => saveDate("started_on", e.target.value)}
+                      className="w-full sm:w-auto h-10 px-3 bg-white/80 border border-[#0f172a]/10 rounded-xl text-base sm:text-sm text-slate-700 focus:outline-none focus:border-[#7a947c] focus:ring-4 focus:ring-[#7a947c]/10 disabled:opacity-60"
+                    />
+                  </label>
+                  {(book.status === "finished" || book.status === "did_not_finish" || book.finished_on) && (
+                    <label className="block">
+                      <span className="block text-xs text-slate-400 mb-1">{isDnfStatus(book.status) ? "Stopped" : "Finished"}</span>
+                      <input
+                        type="date"
+                        value={book.finished_on ?? ""}
+                        min={book.started_on ?? undefined}
+                        max={todayLocal()}
+                        disabled={savingDates}
+                        onChange={(e) => saveDate("finished_on", e.target.value)}
+                        className="w-full sm:w-auto h-10 px-3 bg-white/80 border border-[#0f172a]/10 rounded-xl text-base sm:text-sm text-slate-700 focus:outline-none focus:border-[#7a947c] focus:ring-4 focus:ring-[#7a947c]/10 disabled:opacity-60"
+                      />
+                    </label>
+                  )}
+                  {book.started_on && book.finished_on && book.finished_on >= book.started_on && (
+                    <span className="col-span-2 sm:col-span-1 h-10 inline-flex items-center justify-center rounded-full bg-[#eef3ee] text-[#4a5c4b] text-xs font-semibold px-3">
+                      {readingDays(book.started_on, book.finished_on)}
+                    </span>
+                  )}
+                </div>
+                {datesError && (
+                  <p role="alert" className="mt-2 text-xs text-[#a14e43]">
+                    {datesError}
+                  </p>
+                )}
+              </div>
+            )}
 
             {/* At a glance */}
             <dl className="mt-5 grid grid-cols-3 w-full sm:max-w-lg rounded-2xl border border-[#0f172a]/8 bg-white/60 divide-x divide-[#0f172a]/8">
