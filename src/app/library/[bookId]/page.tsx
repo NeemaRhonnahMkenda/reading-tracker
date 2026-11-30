@@ -185,6 +185,12 @@ function readingDays(start: string, end: string) {
   return days === 1 ? "Read in a day" : `Read in ${days} days`;
 }
 
+// Started 3 Mar, today 9 Mar -> "Day 7 of reading"
+function daysSoFar(start: string) {
+  const days = readingDays(start, todayLocal()).match(/\d+/)?.[0] ?? "1";
+  return `Day ${days} of reading`;
+}
+
 function isDnfStatus(status: string | null) {
   return status === "did_not_finish";
 }
@@ -257,6 +263,10 @@ const fieldClass =
 const selectClass = `${fieldClass} appearance-none pr-10 bg-[url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%2364748b' stroke-width='2.5' stroke-linecap='round' stroke-linejoin='round'><path d='m6 9 6 6 6-6'/></svg>")] bg-no-repeat bg-[right_0.9rem_center] disabled:bg-slate-50 disabled:text-slate-300`;
 
 const labelClass = "block text-xs font-medium text-slate-500 mb-1.5";
+
+// Date fields that sit inside the facts strip and only show a field on hover/focus
+const dateCell =
+  "w-full min-w-0 h-8 -mx-1.5 px-1.5 bg-transparent rounded-lg text-base sm:text-[15px] font-medium text-[#0f172a] hover:bg-white focus:bg-white focus:outline-none focus:ring-2 focus:ring-[#7a947c]/40 disabled:opacity-60 transition-colors max-sm:[&::-webkit-calendar-picker-indicator]:hidden";
 
 // Pill buttons used across the site
 const btnPrimary = `inline-flex items-center justify-center gap-2 h-12 px-6 rounded-full bg-[#7a947c] text-white text-sm font-medium hover:bg-[#6b826c] shadow-[0_8px_20px_rgba(122,148,124,0.25)] transition-all disabled:opacity-40 disabled:cursor-not-allowed ${focusRing}`;
@@ -1459,6 +1469,13 @@ export default function BookReviewPage() {
   const isDone = book.status === "finished" || isDnf;
   const showReviewNudge = isDone && !review;
 
+  // "Finished March 2026 · 3 notes · Up to page 143"
+  const metaLine = [
+    savedFinishedLabel ? `${isDnf ? "Put down" : "Finished"} ${savedFinishedLabel}` : "",
+    journalEntries.length ? `${journalEntries.length} ${journalEntries.length === 1 ? "note" : "notes"}` : "",
+    furthestPage != null && !isDone ? `Up to page ${furthestPage}` : "",
+  ].filter(Boolean);
+
   // ============================================================
   // Render
   // ============================================================
@@ -1548,206 +1565,252 @@ export default function BookReviewPage() {
           <span>Back to My Library</span>
         </button>
 
-        {/* ================= Hero ================= */}
-        <div className="grid lg:grid-cols-[235px_minmax(0,1fr)] xl:grid-cols-[260px_minmax(0,1fr)] gap-7 lg:gap-12 xl:gap-16 items-start">
-          {/* Cover */}
-          <div className="w-40 sm:w-48 lg:w-full mx-auto lg:mx-0">
-            <div className="relative group">
-              <div className="absolute -inset-4 bg-[#0f172a]/8 rounded-[2rem] blur-2xl opacity-60" />
-              <div className="relative aspect-[2/3] rounded-[1.35rem] overflow-hidden shadow-[0_24px_55px_rgba(15,23,42,0.18)] bg-slate-200 ring-1 ring-[#0f172a]/10">
-                <CoverImage sources={coverSources} title={book.title} author={book.author} />
+        {/* ================= Hero: one card, one flow ================= */}
+        <div className="relative rounded-[2rem] bg-white/60 backdrop-blur border border-[#0f172a]/[0.07] shadow-[0_20px_60px_rgba(15,23,42,0.06)] p-5 sm:p-8 lg:p-10">
+          <div className="grid lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)] gap-7 lg:gap-12 items-start">
+            {/* ---------- Cover ---------- */}
+            <div className="w-40 sm:w-48 lg:w-full mx-auto lg:mx-0">
+              <div className="relative group">
+                <div aria-hidden="true" className="absolute -inset-3 bg-[#0f172a]/10 rounded-[1.6rem] blur-2xl opacity-50" />
+                <div className="relative aspect-[2/3] rounded-[1.1rem] overflow-hidden shadow-[0_22px_50px_rgba(15,23,42,0.2)] bg-slate-200 ring-1 ring-[#0f172a]/10">
+                  <CoverImage sources={coverSources} title={book.title} author={book.author} />
 
-                {/* Always visible on touch screens, on hover for mouse */}
-                <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3 bg-gradient-to-t from-[#0f172a]/70 to-transparent lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100 transition-opacity">
-                  <button
-                    type="button"
-                    onClick={openCoverModal}
-                    className="w-full inline-flex items-center justify-center gap-2 min-h-10 bg-[#fdfaf3]/95 text-[#0f172a] text-xs font-semibold py-2.5 rounded-full hover:bg-white transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#7a947c]"
-                  >
-                    <CameraIcon />
-                    {hasCustomCover ? "Change photo" : "Add cover photo"}
-                  </button>
-                </div>
-              </div>
-            </div>
-            {!isTouchDevice && (
-              <p className="hidden lg:block mt-3 text-[11px] text-slate-400 text-center">
-                Tip: copy any image and press {pasteShortcut} to use it as the cover.
-              </p>
-            )}
-          </div>
-
-          {/* Details */}
-          <div className="lg:pt-1 min-w-0">
-            <h1 className="text-[2.1rem] leading-[1.08] sm:text-5xl md:text-6xl xl:text-[4.2rem] sm:leading-[1.03] font-classical font-semibold max-w-4xl break-words text-center lg:text-left">
-              {book.title}
-            </h1>
-
-            {book.author && (
-              <p className="text-base sm:text-xl text-slate-500 mt-3 sm:mt-4 font-light text-center lg:text-left">
-                by <span className="text-slate-700">{book.author}</span>
-              </p>
-            )}
-
-            {savedFinishedLabel && (
-              <p className="mt-3 text-sm text-slate-500 text-center lg:text-left">
-                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#eef3ee] text-[#4a5c4b] text-xs font-semibold">
-                  {isDnf ? "Put down" : "Finished"} {savedFinishedLabel}
-                </span>
-              </p>
-            )}
-
-            {/* Status: 2x2 grid on phones, one row from tablet up */}
-            <div className="mt-6">
-              <p id="status-label" className="text-xs text-slate-400 mb-2 text-center lg:text-left">Reading status</p>
-              <div
-                role="radiogroup"
-                aria-labelledby="status-label"
-                className="grid grid-cols-2 sm:inline-flex sm:flex-wrap gap-1 p-1 w-full sm:w-auto rounded-2xl sm:rounded-full bg-white/70 border border-[#0f172a]/8 shadow-sm"
-              >
-                {STATUS_OPTIONS.map((option, index) => {
-                  const checked = book.status === option.value;
-                  const pending = savingStatus === option.value;
-                  const tabbable = checked || (currentStatusIndex === -1 && index === 0);
-
-                  return (
+                  {/* Always visible on touch screens, on hover for mouse */}
+                  <div className="absolute inset-x-0 bottom-0 p-2.5 sm:p-3 bg-gradient-to-t from-[#0f172a]/70 to-transparent lg:opacity-0 lg:group-hover:opacity-100 lg:focus-within:opacity-100 transition-opacity">
                     <button
-                      key={option.value}
-                      ref={(el) => {
-                        statusButtonsRef.current[index] = el;
-                      }}
                       type="button"
-                      role="radio"
-                      aria-checked={checked}
-                      tabIndex={tabbable ? 0 : -1}
-                      onClick={() => updateStatus(option.value)}
-                      onKeyDown={(e) => onStatusKeyDown(e, index)}
-                      disabled={!!savingStatus && !pending}
-                      className={`h-10 sm:h-9 px-3.5 rounded-xl sm:rounded-full text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all disabled:opacity-60 ${focusRing} ${
-                        checked ? `${option.active} shadow-sm` : "text-slate-500 hover:text-[#0f172a] hover:bg-[#0f172a]/5"
-                      }`}
+                      onClick={openCoverModal}
+                      className="w-full inline-flex items-center justify-center gap-2 min-h-10 bg-[#fdfaf3]/95 text-[#0f172a] text-xs font-semibold py-2.5 rounded-full hover:bg-white transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#7a947c]"
                     >
-                      {pending ? (
-                        <Spinner dark={option.value === "want_to_read" || option.value === "did_not_finish"} />
-                      ) : (
-                        <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${checked ? "bg-current opacity-70" : option.dot}`} />
-                      )}
-                      {option.label}
+                      <CameraIcon />
+                      {hasCustomCover ? "Change photo" : "Add cover photo"}
                     </button>
-                  );
-                })}
+                  </div>
+                </div>
               </div>
+              {!isTouchDevice && (
+                <p className="hidden lg:block mt-4 text-[11px] text-slate-400 text-center leading-4">
+                  Copy any image and press {pasteShortcut} to use it as the cover.
+                </p>
+              )}
             </div>
 
-            {/* Reading dates: how long this book took */}
-            {datesAvailable && (
-              <div className="mt-4 flex flex-col items-center lg:items-start">
-                <div className="grid grid-cols-2 gap-2 w-full sm:w-auto sm:flex sm:items-end sm:gap-3">
-                  <label className="block">
-                    <span className="block text-xs text-slate-400 mb-1">Started</span>
-                    <input
-                      type="date"
-                      value={book.started_on ?? ""}
-                      max={book.finished_on ?? todayLocal()}
-                      disabled={savingDates}
-                      onChange={(e) => saveDate("started_on", e.target.value)}
-                      className="w-full sm:w-auto h-10 px-3 bg-white/80 border border-[#0f172a]/10 rounded-xl text-base sm:text-sm text-slate-700 focus:outline-none focus:border-[#7a947c] focus:ring-4 focus:ring-[#7a947c]/10 disabled:opacity-60"
-                    />
-                  </label>
-                  {(book.status === "finished" || book.status === "did_not_finish" || book.finished_on) && (
-                    <label className="block">
-                      <span className="block text-xs text-slate-400 mb-1">{isDnfStatus(book.status) ? "Stopped" : "Finished"}</span>
-                      <input
-                        type="date"
-                        value={book.finished_on ?? ""}
-                        min={book.started_on ?? undefined}
-                        max={todayLocal()}
-                        disabled={savingDates}
-                        onChange={(e) => saveDate("finished_on", e.target.value)}
-                        className="w-full sm:w-auto h-10 px-3 bg-white/80 border border-[#0f172a]/10 rounded-xl text-base sm:text-sm text-slate-700 focus:outline-none focus:border-[#7a947c] focus:ring-4 focus:ring-[#7a947c]/10 disabled:opacity-60"
-                      />
-                    </label>
-                  )}
-                  {book.started_on && book.finished_on && book.finished_on >= book.started_on && (
-                    <span className="col-span-2 sm:col-span-1 h-10 inline-flex items-center justify-center rounded-full bg-[#eef3ee] text-[#4a5c4b] text-xs font-semibold px-3">
-                      {readingDays(book.started_on, book.finished_on)}
-                    </span>
-                  )}
-                </div>
-                {datesError && (
-                  <p role="alert" className="mt-2 text-xs text-[#a14e43]">
-                    {datesError}
+            {/* ---------- Details ---------- */}
+            <div className="min-w-0 flex flex-col">
+              {/* Title block */}
+              <div className="text-center lg:text-left">
+                <p className="inline-flex items-center gap-2 text-xs font-medium tracking-[0.2em] uppercase text-[#7a947c]">
+                  <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${STATUS_OPTIONS.find((o) => o.value === book.status)?.dot ?? "bg-slate-300"}`} />
+                  {STATUS_OPTIONS.find((o) => o.value === book.status)?.label ?? "In your library"}
+                </p>
+                <h1 className="mt-2 text-[2rem] leading-[1.08] sm:text-5xl xl:text-[3.6rem] sm:leading-[1.04] font-classical font-semibold break-words">
+                  {book.title}
+                </h1>
+                {book.author && (
+                  <p className="mt-2.5 text-base sm:text-lg text-slate-500 font-light">
+                    by <span className="text-slate-700">{book.author}</span>
+                  </p>
+                )}
+
+                {/* One quiet line of context instead of separate badges */}
+                {metaLine.length > 0 && (
+                  <p className="mt-3 flex flex-wrap justify-center lg:justify-start items-center gap-x-2 gap-y-1 text-sm text-slate-500">
+                    {metaLine.map((part, i) => (
+                      <span key={part} className="inline-flex items-center gap-2">
+                        {i > 0 && <span aria-hidden="true" className="w-1 h-1 rounded-full bg-slate-300" />}
+                        {part}
+                      </span>
+                    ))}
                   </p>
                 )}
               </div>
-            )}
 
-            {/* At a glance */}
-            <dl className="mt-5 grid grid-cols-3 w-full sm:max-w-lg rounded-2xl border border-[#0f172a]/8 bg-white/60 divide-x divide-[#0f172a]/8">
-              <div className="px-3 sm:px-4 py-3 sm:py-3.5 text-center sm:text-left">
-                <dt className="text-[11px] sm:text-xs text-slate-400">Notes</dt>
-                <dd className="font-classical text-xl sm:text-2xl mt-0.5">{journalEntries.length}</dd>
-              </div>
-              <div className="px-3 sm:px-4 py-3 sm:py-3.5 text-center sm:text-left">
-                <dt className="text-[11px] sm:text-xs text-slate-400">{isDnf ? "Stopped at" : "Furthest page"}</dt>
-                <dd className="font-classical text-xl sm:text-2xl mt-0.5">{furthestPage ?? "—"}</dd>
-              </div>
-              <div className="px-3 sm:px-4 py-3 sm:py-3.5 text-center sm:text-left">
-                <dt className="text-[11px] sm:text-xs text-slate-400">Rating</dt>
-                <dd className="mt-1.5" aria-label={review?.rating ? `${formatRating(Number(review.rating))} out of 5` : "Not rated"}>
-                  {review?.rating ? (
-                    <span className="flex flex-col sm:flex-row items-center sm:items-baseline gap-1 sm:gap-2">
-                      <Stars value={Number(review.rating)} size="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                      <span className="text-xs text-slate-500 tabular-nums">{formatRating(Number(review.rating))}</span>
-                    </span>
-                  ) : (
-                    <span className="font-classical text-xl sm:text-2xl leading-none">—</span>
-                  )}
-                </dd>
-              </div>
-            </dl>
+              <div className="mt-6 sm:mt-7 h-px bg-[#0f172a]/[0.06]" aria-hidden="true" />
 
-            {showReviewNudge && (
-              <div className="mt-5 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3 rounded-2xl bg-[#f7f5fa] border border-[#9a86b9]/20 px-4 py-3">
-                <p className="text-sm text-[#6c5c85] flex-1">
-                  {isDnf ? "Want to note why it wasn't for you?" : "You've finished it. How was it?"}
+              {/* Status */}
+              <div className="mt-6">
+                <p id="status-label" className="sr-only">
+                  Reading status
                 </p>
-                <button type="button" onClick={goToReview} className={`text-sm font-medium text-[#4a5c4b] underline underline-offset-4 decoration-[#7a947c]/40 hover:text-[#0f172a] self-start sm:self-auto rounded ${focusRing}`}>
-                  Write your review
-                </button>
+                <div role="radiogroup" aria-labelledby="status-label" className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl bg-[#0f172a]/[0.045]">
+                  {STATUS_OPTIONS.map((option, index) => {
+                    const checked = book.status === option.value;
+                    const pending = savingStatus === option.value;
+                    const tabbable = checked || (currentStatusIndex === -1 && index === 0);
+
+                    return (
+                      <button
+                        key={option.value}
+                        ref={(el) => {
+                          statusButtonsRef.current[index] = el;
+                        }}
+                        type="button"
+                        role="radio"
+                        aria-checked={checked}
+                        tabIndex={tabbable ? 0 : -1}
+                        onClick={() => updateStatus(option.value)}
+                        onKeyDown={(e) => onStatusKeyDown(e, index)}
+                        disabled={!!savingStatus && !pending}
+                        className={`h-10 px-3 rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all disabled:opacity-60 ${focusRing} ${
+                          checked ? `${option.active} shadow-sm` : "text-slate-500 hover:text-[#0f172a] hover:bg-white/80"
+                        }`}
+                      >
+                        {pending ? (
+                          <Spinner dark={option.value === "want_to_read" || option.value === "did_not_finish"} />
+                        ) : (
+                          <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${checked ? "bg-current opacity-70" : option.dot}`} />
+                        )}
+                        {option.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            )}
 
-            <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-3 mt-6">
-              <button type="button" onClick={goToComposer} className={btnPrimary}>
-                <span aria-hidden="true">✎</span>
-                Add a note
-              </button>
-              <button type="button" onClick={goToReview} className={btnOutline}>
-                <span aria-hidden="true" className="text-[#c5a24a]">★</span>
-                {review ? "Your review" : "Write review"}
-              </button>
-              <button type="button" onClick={() => setStoryKind(isDone ? "review" : "about")} className={`${btnOutline} col-span-2 sm:col-span-1`}>
-                <StoryIcon />
-                Story card
-              </button>
+              {/* Facts: one strip, every cell the same shape */}
+              <dl className="mt-4 grid grid-cols-2 sm:grid-cols-4 rounded-2xl border border-[#0f172a]/[0.07] bg-[#fdfaf3]/70 overflow-hidden [&>div]:border-[#0f172a]/[0.07] [&>div:nth-child(odd)]:border-r [&>div:nth-child(-n+2)]:border-b sm:[&>div]:border-b-0 sm:[&>div:not(:last-child)]:border-r">
+                {datesAvailable ? (
+                  <>
+                    <div className="min-w-0 px-3 sm:px-4 py-3">
+                      <dt className="text-[11px] text-slate-400">Started</dt>
+                      <dd className="mt-0.5">
+                        <input
+                          type="date"
+                          aria-label="Date you started"
+                          value={book.started_on ?? ""}
+                          max={book.finished_on ?? todayLocal()}
+                          disabled={savingDates}
+                          onChange={(e) => saveDate("started_on", e.target.value)}
+                          className={dateCell}
+                        />
+                      </dd>
+                    </div>
+                    <div className="min-w-0 px-3 sm:px-4 py-3">
+                      <dt className="text-[11px] text-slate-400">{isDnf ? "Stopped" : "Finished"}</dt>
+                      <dd className="mt-0.5">
+                        {isDone || book.finished_on ? (
+                          <input
+                            type="date"
+                            aria-label={isDnf ? "Date you stopped" : "Date you finished"}
+                            value={book.finished_on ?? ""}
+                            min={book.started_on ?? undefined}
+                            max={todayLocal()}
+                            disabled={savingDates}
+                            onChange={(e) => saveDate("finished_on", e.target.value)}
+                            className={dateCell}
+                          />
+                        ) : (
+                          <span className="block h-8 leading-8 text-[15px] text-slate-300">Not yet</span>
+                        )}
+                      </dd>
+                    </div>
+                    <div className="min-w-0 px-3 sm:px-4 py-3">
+                      <dt className="text-[11px] text-slate-400">{book.finished_on ? "Time to read" : "So far"}</dt>
+                      <dd className="mt-0.5 h-8 leading-8 text-[15px] font-medium text-[#0f172a] truncate">
+                        {book.started_on && book.finished_on && book.finished_on >= book.started_on
+                          ? readingDays(book.started_on, book.finished_on).replace("Read in ", "")
+                          : book.started_on && !isDone
+                            ? daysSoFar(book.started_on).replace(" of reading", "")
+                            : <span className="text-slate-300 font-normal">—</span>}
+                      </dd>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="min-w-0 px-3 sm:px-4 py-3">
+                      <dt className="text-[11px] text-slate-400">Notes</dt>
+                      <dd className="mt-0.5 h-8 leading-8 text-[15px] font-medium text-[#0f172a]">{journalEntries.length}</dd>
+                    </div>
+                    <div className="min-w-0 px-3 sm:px-4 py-3">
+                      <dt className="text-[11px] text-slate-400">{isDnf ? "Stopped at" : "Furthest page"}</dt>
+                      <dd className="mt-0.5 h-8 leading-8 text-[15px] font-medium text-[#0f172a]">{furthestPage ?? "—"}</dd>
+                    </div>
+                    <div className="min-w-0 px-3 sm:px-4 py-3">
+                      <dt className="text-[11px] text-slate-400">{isDnf ? "Put down" : "Finished"}</dt>
+                      <dd className="mt-0.5 h-8 leading-8 text-[15px] font-medium text-[#0f172a] truncate">{savedFinishedLabel || "—"}</dd>
+                    </div>
+                  </>
+                )}
+                <div className="min-w-0 px-3 sm:px-4 py-3">
+                  <dt className="text-[11px] text-slate-400">Your rating</dt>
+                  <dd className="mt-0.5 h-8 flex items-center gap-2" aria-label={review?.rating ? `${formatRating(Number(review.rating))} out of 5` : "Not rated"}>
+                    {review?.rating ? (
+                      <>
+                        <Stars value={Number(review.rating)} size="w-3.5 h-3.5" />
+                        <span className="text-sm font-medium text-[#0f172a] tabular-nums">{formatRating(Number(review.rating))}</span>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={goToReview}
+                        className={`text-sm font-medium text-[#4a5c4b] underline underline-offset-4 decoration-[#7a947c]/40 hover:text-[#0f172a] rounded ${focusRing}`}
+                      >
+                        Rate it
+                      </button>
+                    )}
+                  </dd>
+                </div>
+              </dl>
+              {datesError && (
+                <p role="alert" className="mt-2 text-xs text-[#a14e43]">
+                  {datesError}
+                </p>
+              )}
+
+              {/* Actions: the most useful next step leads */}
+              <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3">
+                <div className="grid grid-cols-2 sm:flex gap-3">
+                  {showReviewNudge ? (
+                    <>
+                      <button type="button" onClick={goToReview} className={`${btnPrimary} max-sm:px-3`}>
+                        <span aria-hidden="true">★</span>
+                        {isDnf ? "Say why" : "Write your review"}
+                      </button>
+                      <button type="button" onClick={goToComposer} className={`${btnOutline} max-sm:px-3 whitespace-nowrap`}>
+                        <span aria-hidden="true">✎</span>
+                        Add a note
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button type="button" onClick={goToComposer} className={`${btnPrimary} max-sm:px-3`}>
+                        <span aria-hidden="true">✎</span>
+                        Add a note
+                      </button>
+                      <button type="button" onClick={goToReview} className={`${btnOutline} max-sm:px-3 whitespace-nowrap`}>
+                        <span aria-hidden="true" className="text-[#c5a24a]">★</span>
+                        {review ? "Your review" : "Write review"}
+                      </button>
+                    </>
+                  )}
+                  <button type="button" onClick={() => setStoryKind(isDone ? "review" : "about")} className={`${btnOutline} col-span-2 sm:col-span-1`}>
+                    <StoryIcon />
+                    Story card
+                  </button>
+                </div>
+
+                <Link
+                  href={`/shelves?find=${book.id}`}
+                  className={`sm:ml-auto self-center inline-flex items-center gap-2 text-sm font-medium text-[#8a6a22] hover:text-[#0f172a] underline underline-offset-4 decoration-[#c69a3d]/40 rounded ${focusRing}`}
+                >
+                  <svg width="12" height="16" viewBox="0 0 38 50" aria-hidden="true">
+                    <path d="M19 49C19 49 3 30 3 18.5 3 9.4 10.2 2 19 2s16 7.4 16 16.5C35 30 19 49 19 49z" fill="#c69a3d" />
+                    <circle cx="19" cy="18" r="6.5" fill="#fdfaf3" />
+                  </svg>
+                  Find it on my shelves
+                </Link>
+              </div>
+              {showReviewNudge && (
+                <p className="mt-3 text-xs text-[#6c5c85] text-center sm:text-left">
+                  {isDnf ? "Not every book is for everyone. A line on why helps future you." : "You've finished it. How was it?"}
+                </p>
+              )}
             </div>
-
-            <Link
-              href={`/shelves?find=${book.id}`}
-              className={`mt-4 inline-flex items-center gap-2 text-sm font-medium text-[#8a6a22] hover:text-[#0f172a] underline underline-offset-4 decoration-[#c69a3d]/40 rounded ${focusRing}`}
-            >
-              <svg width="14" height="18" viewBox="0 0 38 50" aria-hidden="true">
-                <path d="M19 49C19 49 3 30 3 18.5 3 9.4 10.2 2 19 2s16 7.4 16 16.5C35 30 19 49 19 49z" fill="#c69a3d" />
-                <circle cx="19" cy="18" r="6.5" fill="#fdfaf3" />
-              </svg>
-              Find it on my shelves
-            </Link>
           </div>
         </div>
 
         {/* ================= Tabs ================= */}
-        <div className="mt-12 md:mt-16 mb-6 sm:mb-8 border-b border-[#0f172a]/8">
+        <div className="mt-10 md:mt-14 mb-6 sm:mb-8 border-b border-[#0f172a]/8">
           <div role="tablist" aria-label="Journal and review" className="grid grid-cols-2 sm:flex sm:gap-8">
             {(
               [
