@@ -19,6 +19,7 @@ import { useParams, useRouter } from "next/navigation";
 import Navbar from "../../components/Navbar";
 import { supabase } from "../../../lib/supabase";
 import StoryCardSheet from "./_components/StoryCardSheet";
+import { markRestore, readBackTarget, type BackTarget } from "../../components/ScrollMemory";
 import type { CardKind } from "./_lib/storyCard";
 
 // ============================================================
@@ -33,6 +34,7 @@ interface Book {
   cover_url: string | null;
   custom_cover_path: string | null;
   status: string | null;
+  pages?: number | null; // total pages, when known
   started_on?: string | null; // reading dates (need reading-dates.sql)
   finished_on?: string | null;
 }
@@ -93,7 +95,7 @@ async function sniffImageType(file: File): Promise<string | null> {
   return null;
 }
 
-const BOOK_SELECT = "id, user_id, title, author, cover_url, custom_cover_path, status";
+const BOOK_SELECT = "id, user_id, title, author, cover_url, custom_cover_path, status, pages";
 
 // ============================================================
 // Status
@@ -111,6 +113,14 @@ const STATUS_TOAST: Record<BookStatus, string> = {
   reading: "Marked as currently reading. Enjoy!",
   finished: "Marked as finished. Nice one.",
   did_not_finish: "Marked as did not finish. Not every book is for everyone.",
+};
+
+// Small marks inside the journey dots
+const JOURNEY_ICONS: Record<BookStatus, string> = {
+  want_to_read: "♡",
+  reading: "✎",
+  finished: "★",
+  did_not_finish: "×",
 };
 
 // ============================================================
@@ -421,6 +431,7 @@ export default function BookReviewPage() {
   const [book, setBook] = useState<Book | null>(null);
   const [review, setReview] = useState<Review | null>(null);
   const [journalEntries, setJournalEntries] = useState<JournalEntry[]>([]);
+  const [diaryPage, setDiaryPage] = useState<number | null>(null); // furthest page logged in the diary
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -488,6 +499,12 @@ export default function BookReviewPage() {
 
   // Story card (social media image)
   const [storyKind, setStoryKind] = useState<CardKind | null>(null);
+
+  // Where "Back" goes: the page you came from, or My Library if we don't know
+  const [backTo, setBackTo] = useState<BackTarget | null>(null);
+  useEffect(() => {
+    setBackTo(readBackTarget());
+  }, []);
 
   // UI
   const [showLeaveModal, setShowLeaveModal] = useState(false);
@@ -589,7 +606,7 @@ export default function BookReviewPage() {
       const currentUserId = session.user.id;
       setUserId(currentUserId);
 
-      const [bookResult, reviewResult, journalResult] = await Promise.all([
+      const [bookResult, reviewResult, journalResult, diaryResult] = await Promise.all([
         loadBookRow(bookId, currentUserId),
         supabase
           .from("book_reviews")
@@ -604,6 +621,15 @@ export default function BookReviewPage() {
           .eq("user_id", currentUserId)
           .order("entry_date", { ascending: false })
           .order("created_at", { ascending: false }),
+        // Furthest page from your diary sessions for this book
+        supabase
+          .from("reading_sessions")
+          .select("end_page")
+          .eq("book_id", bookId)
+          .eq("user_id", currentUserId)
+          .not("end_page", "is", null)
+          .order("end_page", { ascending: false })
+          .limit(1),
       ]);
 
       if (bookResult.error || !bookResult.data) {
@@ -620,6 +646,11 @@ export default function BookReviewPage() {
       applySavedReview((reviewResult.data as Review | null) ?? null);
 
       if (journalResult.error) console.error("Error loading journal:", journalResult.error.message);
+
+      // The diary is optional: if it can't be read, notes alone decide the furthest page
+      if (diaryResult.error) console.error("Error loading diary pages:", diaryResult.error.message);
+      const diaryTop = (diaryResult.data as { end_page: number | null }[] | null)?.[0]?.end_page;
+      setDiaryPage(diaryTop != null ? Number(diaryTop) : null);
 
       const entries = (journalResult.data || []) as JournalEntry[];
       setJournalEntries(entries);
@@ -663,10 +694,15 @@ export default function BookReviewPage() {
     [journalEntries, sortMode]
   );
 
+  // Furthest page from your notes or your diary; a finished book counts as read to the end
   const furthestPage = useMemo(() => {
-    const pages = journalEntries.map((e) => e.page_number).filter((p): p is number => p != null);
-    return pages.length ? Math.max(...pages) : null;
-  }, [journalEntries]);
+    const total = book?.pages && book.pages > 0 ? book.pages : null;
+    if (book?.status === "finished" && total) return total;
+    const pages = [...journalEntries.map((e) => e.page_number), diaryPage].filter((p): p is number => p != null && p > 0);
+    if (!pages.length) return null;
+    const furthest = Math.max(...pages);
+    return total ? Math.min(furthest, total) : furthest;
+  }, [journalEntries, diaryPage, book?.pages, book?.status]);
 
   const displayRating = hoveredRating || rating;
 
@@ -793,7 +829,7 @@ export default function BookReviewPage() {
     if (!keys.includes(event.key)) return;
     event.preventDefault();
 
-    const last = STATUS_OPTIONS.length - 1;
+    const last = 2; // want to read, reading, finished ("did not finish" is its own button)
     let nextIndex = index;
     if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIndex = index === last ? 0 : index + 1;
     if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIndex = index === 0 ? last : index - 1;
@@ -1055,6 +1091,24 @@ export default function BookReviewPage() {
   // Navigation
   // ============================================================
 
+  // "back" returns to the page you came from, at the spot you left it
+  const BACK = "__back__";
+
+  const navigate = useCallback(
+    (destination: string) => {
+      if (destination !== BACK) {
+        router.push(destination);
+        return;
+      }
+      const target = backTo?.path ?? "/library";
+      markRestore(target);
+      // Use real history when we came from inside the app, so the browser's own position is kept too
+      if (backTo?.direct && window.history.length > 1) router.back();
+      else router.push(target);
+    },
+    [backTo, router]
+  );
+
   const attemptToLeave = useCallback(
     (destination: string) => {
       if (hasUnsaved) {
@@ -1062,16 +1116,16 @@ export default function BookReviewPage() {
         setShowLeaveModal(true);
         return;
       }
-      router.push(destination);
+      navigate(destination);
     },
-    [hasUnsaved, router]
+    [hasUnsaved, navigate]
   );
 
   function discardAndLeave() {
-    const destination = pendingDestination || "/library";
+    const destination = pendingDestination || BACK;
     setShowLeaveModal(false);
     setPendingDestination(null);
-    router.push(destination);
+    navigate(destination);
   }
 
   function goToComposer() {
@@ -1473,8 +1527,15 @@ export default function BookReviewPage() {
   const metaLine = [
     savedFinishedLabel ? `${isDnf ? "Put down" : "Finished"} ${savedFinishedLabel}` : "",
     journalEntries.length ? `${journalEntries.length} ${journalEntries.length === 1 ? "note" : "notes"}` : "",
-    furthestPage != null && !isDone ? `Up to page ${furthestPage}` : "",
+    book.status === "finished" && book.pages
+      ? `${book.pages.toLocaleString()} pages`
+      : furthestPage != null
+        ? `${isDnf ? "Stopped at" : "Up to"} page ${furthestPage}${book.pages ? ` of ${book.pages.toLocaleString()}` : ""}`
+        : "",
   ].filter(Boolean);
+
+  // Where you are on the journey: 0 want to read, 1 reading, 2 finished (did not finish sits at reading)
+  const journeyStep = isDnf ? 1 : Math.max(0, STATUS_OPTIONS.findIndex((o) => o.value === book.status));
 
   // ============================================================
   // Render
@@ -1558,21 +1619,21 @@ export default function BookReviewPage() {
       <section className="max-w-6xl mx-auto px-5 sm:px-8 lg:px-10 pt-6 md:pt-10 pb-24 relative z-10">
         <button
           type="button"
-          onClick={() => attemptToLeave("/library")}
+          onClick={() => attemptToLeave(BACK)}
           className={`group inline-flex items-center gap-2 min-h-11 text-sm text-slate-500 hover:text-[#0f172a] transition-colors mb-5 md:mb-8 rounded ${focusRing}`}
         >
           <span aria-hidden="true" className="text-lg transition-transform group-hover:-translate-x-1">←</span>
-          <span>Back to My Library</span>
+          <span>Back to {backTo?.label ?? "My Library"}</span>
         </button>
 
         {/* ================= Hero: one card, one flow ================= */}
         <div className="relative rounded-[2rem] bg-white/60 backdrop-blur border border-[#0f172a]/[0.07] shadow-[0_20px_60px_rgba(15,23,42,0.06)] p-5 sm:p-8 lg:p-10">
-          <div className="grid lg:grid-cols-[220px_minmax(0,1fr)] xl:grid-cols-[240px_minmax(0,1fr)] gap-7 lg:gap-12 items-start">
+          <div className="grid lg:grid-cols-[270px_minmax(0,1fr)] xl:grid-cols-[300px_minmax(0,1fr)] gap-7 lg:gap-12 items-stretch">
             {/* ---------- Cover ---------- */}
-            <div className="w-40 sm:w-48 lg:w-full mx-auto lg:mx-0">
-              <div className="relative group">
+            <div className="w-48 sm:w-56 lg:w-full mx-auto lg:mx-0 flex flex-col">
+              <div className="relative group" title={isTouchDevice ? undefined : `Tip: copy any image and press ${pasteShortcut} to use it as the cover`}>
                 <div aria-hidden="true" className="absolute -inset-3 bg-[#0f172a]/10 rounded-[1.6rem] blur-2xl opacity-50" />
-                <div className="relative aspect-[2/3] rounded-[1.1rem] overflow-hidden shadow-[0_22px_50px_rgba(15,23,42,0.2)] bg-slate-200 ring-1 ring-[#0f172a]/10">
+                <div className="relative aspect-[2/3] lg:mb-6 rounded-[1.1rem] overflow-hidden shadow-[0_22px_50px_rgba(15,23,42,0.2)] bg-slate-200 ring-1 ring-[#0f172a]/10">
                   <CoverImage sources={coverSources} title={book.title} author={book.author} />
 
                   {/* Always visible on touch screens, on hover for mouse */}
@@ -1588,11 +1649,18 @@ export default function BookReviewPage() {
                   </div>
                 </div>
               </div>
-              {!isTouchDevice && (
-                <p className="hidden lg:block mt-4 text-[11px] text-slate-400 text-center leading-4">
-                  Copy any image and press {pasteShortcut} to use it as the cover.
-                </p>
-              )}
+
+              {/* Pinned to the bottom so it lines up with the buttons beside it */}
+              <Link
+                href={`/shelves?find=${book.id}`}
+                className={`mt-5 lg:mt-auto lg:pt-0 w-full inline-flex items-center justify-center gap-2 h-12 rounded-full bg-[#fbf3df] border border-[#c69a3d]/25 text-sm font-medium text-[#8a6a22] hover:bg-[#f6ead0] hover:text-[#0f172a] transition-colors ${focusRing}`}
+              >
+                <svg width="12" height="16" viewBox="0 0 38 50" aria-hidden="true">
+                  <path d="M19 49C19 49 3 30 3 18.5 3 9.4 10.2 2 19 2s16 7.4 16 16.5C35 30 19 49 19 49z" fill="#c69a3d" />
+                  <circle cx="19" cy="18" r="6.5" fill="#fdfaf3" />
+                </svg>
+                Find it on my shelves
+              </Link>
             </div>
 
             {/* ---------- Details ---------- */}
@@ -1627,43 +1695,68 @@ export default function BookReviewPage() {
 
               <div className="mt-6 sm:mt-7 h-px bg-[#0f172a]/[0.06]" aria-hidden="true" />
 
-              {/* Status */}
-              <div className="mt-6">
+              {/* Status: a reading journey (want → reading → finished); "did not finish" sits with the buttons */}
+              <div className="mt-6 rounded-2xl bg-[#0f172a]/[0.035] px-3 sm:px-5 pt-4 pb-3.5">
                 <p id="status-label" className="sr-only">
                   Reading status
                 </p>
-                <div role="radiogroup" aria-labelledby="status-label" className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-2xl bg-[#0f172a]/[0.045]">
-                  {STATUS_OPTIONS.map((option, index) => {
-                    const checked = book.status === option.value;
-                    const pending = savingStatus === option.value;
-                    const tabbable = checked || (currentStatusIndex === -1 && index === 0);
+                <div role="radiogroup" aria-labelledby="status-label">
+                  <div className="relative grid grid-cols-3">
+                    {/* Track behind the dots, filled up to where you are */}
+                    <span aria-hidden="true" className="absolute top-[18px] left-[16.67%] right-[16.67%] h-[3px] rounded-full bg-[#0f172a]/[0.08]" />
+                    <span
+                      aria-hidden="true"
+                      className={`absolute top-[18px] left-[16.67%] h-[3px] rounded-full transition-all duration-500 ${isDnf ? "bg-[#b07a6a]" : "bg-[#7a947c]"}`}
+                      style={{ width: `${(Math.max(0, journeyStep) / 2) * 66.66}%` }}
+                    />
 
-                    return (
-                      <button
-                        key={option.value}
-                        ref={(el) => {
-                          statusButtonsRef.current[index] = el;
-                        }}
-                        type="button"
-                        role="radio"
-                        aria-checked={checked}
-                        tabIndex={tabbable ? 0 : -1}
-                        onClick={() => updateStatus(option.value)}
-                        onKeyDown={(e) => onStatusKeyDown(e, index)}
-                        disabled={!!savingStatus && !pending}
-                        className={`h-10 px-3 rounded-xl text-sm font-medium inline-flex items-center justify-center gap-2 whitespace-nowrap transition-all disabled:opacity-60 ${focusRing} ${
-                          checked ? `${option.active} shadow-sm` : "text-slate-500 hover:text-[#0f172a] hover:bg-white/80"
-                        }`}
-                      >
-                        {pending ? (
-                          <Spinner dark={option.value === "want_to_read" || option.value === "did_not_finish"} />
-                        ) : (
-                          <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${checked ? "bg-current opacity-70" : option.dot}`} />
-                        )}
-                        {option.label}
-                      </button>
-                    );
-                  })}
+                    {STATUS_OPTIONS.slice(0, 3).map((option, index) => {
+                      const checked = book.status === option.value;
+                      const pending = savingStatus === option.value;
+                      const passed = index < journeyStep || (isDnf && index <= 1);
+                      const tabbable = checked || (isDnf && index === 1) || (currentStatusIndex === -1 && index === 0);
+
+                      return (
+                        <button
+                          key={option.value}
+                          ref={(el) => {
+                            statusButtonsRef.current[index] = el;
+                          }}
+                          type="button"
+                          role="radio"
+                          aria-checked={checked}
+                          tabIndex={tabbable ? 0 : -1}
+                          onClick={() => updateStatus(option.value)}
+                          onKeyDown={(e) => onStatusKeyDown(e, index)}
+                          disabled={!!savingStatus && !pending}
+                          className={`group relative flex flex-col items-center gap-2 rounded-xl pb-1 disabled:opacity-60 ${focusRing}`}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={`relative z-10 w-9 h-9 rounded-full flex items-center justify-center text-sm font-semibold transition-all ${
+                              checked
+                                ? `${option.active} ring-4 ring-white shadow-md scale-110`
+                                : passed
+                                  ? `${isDnf ? "bg-[#b07a6a]" : "bg-[#7a947c]"} text-white ring-4 ring-white`
+                                  : "bg-white text-slate-400 border border-[#0f172a]/12 ring-4 ring-transparent group-hover:border-[#7a947c] group-hover:text-[#4a5c4b]"
+                            }`}
+                          >
+                            {pending ? (
+                              <Spinner dark={option.value === "want_to_read"} />
+                            ) : passed && !checked ? (
+                              "✓"
+                            ) : (
+                              JOURNEY_ICONS[option.value]
+                            )}
+                          </span>
+                          <span className={`text-xs sm:text-sm text-center leading-tight ${checked ? "font-semibold text-[#0f172a]" : "text-slate-500 group-hover:text-[#0f172a]"}`}>
+                            {option.label}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+
                 </div>
               </div>
 
@@ -1705,7 +1798,7 @@ export default function BookReviewPage() {
                       </dd>
                     </div>
                     <div className="min-w-0 px-3 sm:px-4 py-3">
-                      <dt className="text-[11px] text-slate-400">{book.finished_on ? "Time to read" : "So far"}</dt>
+                      <dt className="text-[11px] text-slate-400">{book.finished_on || isDone ? "Time to read" : "So far"}</dt>
                       <dd className="mt-0.5 h-8 leading-8 text-[15px] font-medium text-[#0f172a] truncate">
                         {book.started_on && book.finished_on && book.finished_on >= book.started_on
                           ? readingDays(book.started_on, book.finished_on).replace("Read in ", "")
@@ -1757,54 +1850,48 @@ export default function BookReviewPage() {
                 </p>
               )}
 
-              {/* Actions: the most useful next step leads */}
-              <div className="mt-6 flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-3">
-                <div className="grid grid-cols-2 sm:flex gap-3">
-                  {showReviewNudge ? (
-                    <>
-                      <button type="button" onClick={goToReview} className={`${btnPrimary} max-sm:px-3`}>
-                        <span aria-hidden="true">★</span>
-                        {isDnf ? "Say why" : "Write your review"}
-                      </button>
-                      <button type="button" onClick={goToComposer} className={`${btnOutline} max-sm:px-3 whitespace-nowrap`}>
-                        <span aria-hidden="true">✎</span>
-                        Add a note
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button type="button" onClick={goToComposer} className={`${btnPrimary} max-sm:px-3`}>
-                        <span aria-hidden="true">✎</span>
-                        Add a note
-                      </button>
-                      <button type="button" onClick={goToReview} className={`${btnOutline} max-sm:px-3 whitespace-nowrap`}>
-                        <span aria-hidden="true" className="text-[#c5a24a]">★</span>
-                        {review ? "Your review" : "Write review"}
-                      </button>
-                    </>
-                  )}
-                  <button type="button" onClick={() => setStoryKind(isDone ? "review" : "about")} className={`${btnOutline} col-span-2 sm:col-span-1`}>
-                    <StoryIcon />
-                    Story card
+              {/* Actions: pinned to the bottom so they line up with "Find it on my shelves" */}
+              <div className="mt-6 lg:mt-auto lg:pt-6 grid grid-cols-2 sm:grid-cols-4 gap-3 [&>button]:w-full [&>button]:min-w-0 sm:[&>button]:px-3">
+                {showReviewNudge && (
+                  <button type="button" onClick={goToReview} className={`${btnPrimary} max-sm:px-3 max-sm:col-span-2`}>
+                    <span aria-hidden="true">★</span>
+                    {isDnf ? "Say why" : "Write review"}
                   </button>
-                </div>
-
-                <Link
-                  href={`/shelves?find=${book.id}`}
-                  className={`sm:ml-auto self-center inline-flex items-center gap-2 text-sm font-medium text-[#8a6a22] hover:text-[#0f172a] underline underline-offset-4 decoration-[#c69a3d]/40 rounded ${focusRing}`}
+                )}
+                <button type="button" onClick={goToComposer} className={`${showReviewNudge ? btnOutline : btnPrimary} max-sm:px-3 whitespace-nowrap`}>
+                  <span aria-hidden="true">✎</span>
+                  Add a note
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={isDnf}
+                  onClick={() => updateStatus(isDnf ? "reading" : "did_not_finish")}
+                  disabled={!!savingStatus}
+                  title={isDnf ? "Move it back to Reading" : "Mark as did not finish"}
+                  className={`inline-flex items-center justify-center gap-2 h-12 px-5 max-sm:px-3 rounded-full text-sm font-medium whitespace-nowrap border transition-all disabled:opacity-60 ${focusRing} ${
+                    isDnf
+                      ? "bg-[#e9d6cf] border-[#e9d6cf] text-[#7a3f33] hover:bg-[#e2cbc2]"
+                      : "bg-white/70 border-[#0f172a]/10 text-slate-600 hover:text-[#7a3f33] hover:border-[#b07a6a]/50"
+                  }`}
                 >
-                  <svg width="12" height="16" viewBox="0 0 38 50" aria-hidden="true">
-                    <path d="M19 49C19 49 3 30 3 18.5 3 9.4 10.2 2 19 2s16 7.4 16 16.5C35 30 19 49 19 49z" fill="#c69a3d" />
-                    <circle cx="19" cy="18" r="6.5" fill="#fdfaf3" />
-                  </svg>
-                  Find it on my shelves
-                </Link>
+                  {savingStatus === "did_not_finish" || (isDnf && savingStatus === "reading") ? (
+                    <Spinner dark />
+                  ) : (
+                    <span aria-hidden="true" className="w-1.5 h-1.5 rounded-full bg-[#b07a6a]" />
+                  )}
+                  Did not finish
+                </button>
+                {!showReviewNudge && (
+                  <button type="button" onClick={goToReview} className={`${btnOutline} max-sm:px-3 whitespace-nowrap`}>
+                    <span aria-hidden="true" className="text-[#c5a24a]">★</span>
+                    {review ? "Your review" : "Write review"}
+                  </button>
+                )}
+                <button type="button" onClick={() => setStoryKind(isDone ? "review" : "about")} className={`${btnOutline} max-sm:px-3 whitespace-nowrap ${showReviewNudge ? "max-sm:col-span-2" : ""}`}>
+                  <StoryIcon />
+                  Story card
+                </button>
               </div>
-              {showReviewNudge && (
-                <p className="mt-3 text-xs text-[#6c5c85] text-center sm:text-left">
-                  {isDnf ? "Not every book is for everyone. A line on why helps future you." : "You've finished it. How was it?"}
-                </p>
-              )}
             </div>
           </div>
         </div>

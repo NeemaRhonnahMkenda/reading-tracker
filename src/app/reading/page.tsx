@@ -9,6 +9,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 
 import Navbar from "../components/Navbar";
+import ScrollMemory from "../components/ScrollMemory";
 import Button, { focusRing } from "../components/ui/Button";
 import { supabase } from "../../lib/supabase";
 import { computeInsights, computeStats, loadShelfData, type SessionLite, type ShelfBook } from "../../lib/shelf";
@@ -281,6 +282,8 @@ export default function ReadingPage() {
       </div>
 
       <Navbar isLoggedIn={!!userId || undefined} />
+      {/* Remembers your scroll position so a book's back button returns you here */}
+      <ScrollMemory ready={!loading} />
 
       <div className="max-w-6xl mx-auto px-5 sm:px-8 pt-8 sm:pt-12 pb-24">
         {/* ================= Header ================= */}
